@@ -1,0 +1,23 @@
+# Optionnel, pour le poste de developpement : publie Postgres et Redis sur la
+# boucle locale de l'hote (tunnel SSH, voir le Makefile du depot). A passer en
+# second fichier de la Stack de dev, jamais en production :
+#   docker compose -f compose.yaml -f compose.tunnel.yaml ...
+#
+# 127.0.0.1 est fixe, aucune variable ne l'ouvre. Un port ne se publie pas
+# depuis un reseau `internal: true` : db et redis rejoignent donc en plus un
+# pont ordinaire, qui leur donne aussi une sortie reseau.
+services:
+  db:
+    ports:
+      - "127.0.0.1:${PG_HOST_PORT:-15432}:5432"
+    networks:
+      - tunnel
+
+  redis:
+    ports:
+      - "127.0.0.1:${REDIS_HOST_PORT:-16379}:6379"
+    networks:
+      - tunnel
+
+networks:
+  tunnel: {}

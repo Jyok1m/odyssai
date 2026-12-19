@@ -1,0 +1,327 @@
+name: odyssai
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "3"
+
+services:
+  redis:
+    image: redis:8-alpine@sha256:becdda6c7f4b3fb42e42fd7f120bbf5c54c4caaaf16f26da24e4563d2c1f0576
+    user: "999:1000"
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD est requise}
+      REDIS_MAXMEMORY: ${REDIS_MAXMEMORY:-192mb}
+      # Lu par redis-cli : le healthcheck s'authentifie sans mot de passe en argv.
+      REDISCLI_AUTH: ${REDIS_PASSWORD}
+    # La configuration arrive par l'entree standard : le mot de passe n'est ni
+    # dans un fichier, ni dans la ligne de commande du processus (visible par
+    # ps), ni dans la commande de `docker inspect` (qui montre `$$REDIS_PASSWORD`).
+    # La variable d'environnement, elle, reste lisible par `docker inspect`.
+    command:
+      - sh
+      - -c
+      - |
+        exec redis-server - <<EOF
+        include /usr/local/etc/redis/redis.conf
+        requirepass "$$REDIS_PASSWORD"
+        maxmemory $$REDIS_MAXMEMORY
+        EOF
+    volumes:
+      - ./redis.conf:/usr/local/etc/redis/redis.conf:ro
+      - redis-data:/data
+    cpus: 0.5
+    mem_limit: ${REDIS_MEM_LIMIT:-256m}
+    restart: unless-stopped
+    logging: *logging
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    networks:
+      - internal
+
+  db:
+    image: pgvector/pgvector:pg18-trixie@sha256:78bf48b801e792f99e3ac62b5036fd3876e9be48afda16c1e331af1c75ceb2ff
+    # Non root d'emblee : l'entrypoint saute alors son chown et son gosu, et le
+    # volume herite du proprietaire postgres du repertoire de l'image.
+    user: "999:999"
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-odyssai}
+      POSTGRES_USER: ${POSTGRES_USER:-odyssai}
+      # Lu par initdb au premier demarrage d'un volume vide seulement : le
+      # changer ensuite demande un ALTER ROLE.
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD est requise}
+    command:
+      - postgres
+      - -c
+      - shared_buffers=${PG_SHARED_BUFFERS:-128MB}
+      - -c
+      - effective_cache_size=${PG_EFFECTIVE_CACHE_SIZE:-384MB}
+      - -c
+      - max_connections=${PG_MAX_CONNECTIONS:-50}
+    volumes:
+      # Pas .../data : depuis la 18, PGDATA est un niveau plus bas et c'est le
+      # chemin que declare le VOLUME de l'image.
+      - db-data:/var/lib/postgresql
+    tmpfs:
+      - /tmp:size=64m
+      - /run/postgresql:uid=999,gid=999
+    cpus: 1
+    mem_limit: ${DB_MEM_LIMIT:-512m}
+    # STOPSIGNAL est SIGINT : un arret rapide checkpointe encore, et les 10 s
+    # par defaut le tueraient en pleine reprise apres crash.
+    stop_grace_period: 1m
+    restart: unless-stopped
+    logging: *logging
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    networks:
+      - internal
+
+  # Applique les migrations en attente puis sort. L'image de l'api n'a pas la
+  # CLI Prisma, donc rien d'autre ne le peut. Komodo affiche la Stack en etat
+  # Unhealthy tant qu'un conteneur est sorti : voir README, `ignore_services`.
+  migrate:
+    image: ${ODYSSAI_MIGRATE_IMAGE:?ODYSSAI_MIGRATE_IMAGE est requise (reference complete de l'image, tag et digest)}
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    environment:
+      NODE_ENV: production
+      # La CLI Prisma ecrit dans son HOME.
+      HOME: /tmp
+      POSTGRES_URL: postgresql://${POSTGRES_USER:-odyssai}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-odyssai}
+    tmpfs:
+      - /tmp:size=32m
+    depends_on:
+      db:
+        condition: service_healthy
+    cpus: 0.5
+    mem_limit: ${MIGRATE_MEM_LIMIT:-512m}
+    restart: "no"
+    logging: *logging
+    networks:
+      - internal
+
+  api:
+    image: ${ODYSSAI_API_IMAGE:?ODYSSAI_API_IMAGE est requise (reference complete de l'image, tag et digest)}
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    environment:
+      NODE_ENV: production
+      PORT: "3001"
+      # Le tas sous la limite du cgroup : V8 s'arrete avec une trace JS au lieu
+      # d'etre tue par SIGKILL.
+      NODE_OPTIONS: --max-old-space-size=${API_HEAP_MB:-384}
+      API_BASE_URL: ${API_BASE_URL:?API_BASE_URL est requise}
+      WEB_BASE_URL: ${WEB_BASE_URL:?WEB_BASE_URL est requise}
+      KEYCLOAK_ISSUER: ${KEYCLOAK_ISSUER:?KEYCLOAK_ISSUER est requise}
+      KEYCLOAK_CLIENT_ID: ${KEYCLOAK_CLIENT_ID:?KEYCLOAK_CLIENT_ID est requise}
+      KEYCLOAK_CLIENT_SECRET: ${KEYCLOAK_CLIENT_SECRET:?KEYCLOAK_CLIENT_SECRET est requise}
+      REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379/0
+      POSTGRES_URL: postgresql://${POSTGRES_USER:-odyssai}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-odyssai}
+      LLM_GUIDE_MODEL: ${LLM_GUIDE_MODEL:?LLM_GUIDE_MODEL est requise}
+      LLM_GUIDE_PRICE_INPUT_USD_PER_MTOK: ${LLM_GUIDE_PRICE_INPUT_USD_PER_MTOK:?LLM_GUIDE_PRICE_INPUT_USD_PER_MTOK est requise}
+      LLM_GUIDE_PRICE_OUTPUT_USD_PER_MTOK: ${LLM_GUIDE_PRICE_OUTPUT_USD_PER_MTOK:?LLM_GUIDE_PRICE_OUTPUT_USD_PER_MTOK est requise}
+      GUIDE_IP_HASH_SECRET: ${GUIDE_IP_HASH_SECRET:?GUIDE_IP_HASH_SECRET est requise}
+      TURNSTILE_SECRET_KEY: ${TURNSTILE_SECRET_KEY:?TURNSTILE_SECRET_KEY est requise}
+      # Nombre de sauts de proxy de confiance : 2 derriere Cloudflare puis
+      # Traefik, `false` sans proxy. Obligatoire : un oubli donnerait la limite
+      # de debit par IP sur l'IP du proxy.
+      TRUST_PROXY: ${TRUST_PROXY:?TRUST_PROXY est requise (2 derriere Cloudflare et Traefik, false sans proxy)}
+      ODYSSAI_ENV: ${ODYSSAI_ENV:-development}
+      SMTP_HOST:
+      SMTP_USER:
+      SMTP_PASSWORD:
+      SMTP_FROM_NAME:
+      CONTACT_TO:
+      STRIPE_PRIVATE_KEY:
+      STRIPE_WEBHOOK_SECRET:
+      OPENROUTER_API_KEY:
+      OPENAI_API_KEY:
+      LANGSMITH_API_KEY:
+      LANGSMITH_PROJECT:
+      LANGSMITH_ENDPOINT:
+      LANGSMITH_TRACING:
+      LLM_GUIDE_PROVIDER:
+      LLM_GUIDE_EXTRA_BODY:
+      LLM_NARRATOR_PROVIDER:
+      LLM_NARRATOR_EXTRA_BODY:
+      LLM_NARRATOR_PRICE_INPUT_USD_PER_MTOK:
+      LLM_NARRATOR_PRICE_OUTPUT_USD_PER_MTOK:
+      LLM_GUIDE_TEMPERATURE:
+      LLM_GUIDE_MAX_OUTPUT_TOKENS:
+      GUIDE_ENABLED:
+      GUIDE_DAILY_BUDGET_USD:
+      GUIDE_RATE_PER_HOUR:
+      GUIDE_RATE_PER_DAY:
+      GUIDE_MAX_CONCURRENT:
+      GUIDE_PASS_QUESTIONS:
+      GUIDE_PASS_TTL_SECONDS:
+      GUIDE_LOG_RETENTION_DAYS:
+      TURN_RATE_PER_HOUR:
+      TURN_RATE_PER_DAY:
+      MODERATION_MODEL:
+      MODERATION_MAX_OUTPUT_TOKENS:
+      LLM_EMBED_MODEL:
+      LLM_EMBED_DIMENSIONS:
+      SMTP_PORT:
+    tmpfs:
+      - /tmp:size=32m
+    depends_on:
+      redis:
+        condition: service_healthy
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    cpus: 1
+    mem_limit: ${API_MEM_LIMIT:-512m}
+    restart: unless-stopped
+    logging: *logging
+    # /health/ready et non / : le second repond sans rien consulter, un
+    # conteneur dont la base est injoignable se disait sain et Traefik
+    # continuait d'y router les joueurs. La sonde ping Redis et Postgres. Le
+    # fetch de node, parce que curl et wget manquent dans l'image slim.
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:3001/health/ready').then(r => process.exit(r.status < 500 ? 0 : 1)).catch(() => process.exit(1))"
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    # Egress (modeles, Stripe, Turnstile, SMTP) par le reseau du proxy, seule
+    # sortie : `internal` n'en a pas.
+    networks:
+      internal: {}
+      proxy:
+        aliases:
+          - ${PROXY_ALIAS_PREFIX:?PROXY_ALIAS_PREFIX est requise}-api.traefik.internal
+
+  worker:
+    image: ${ODYSSAI_WORKER_IMAGE:?ODYSSAI_WORKER_IMAGE est requise (reference complete de l'image, tag et digest)}
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    environment:
+      NODE_ENV: production
+      NODE_OPTIONS: --max-old-space-size=${WORKER_HEAP_MB:-384}
+      REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379/0
+      POSTGRES_URL: postgresql://${POSTGRES_USER:-odyssai}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-odyssai}
+      OPENROUTER_API_KEY:
+      OPENAI_API_KEY:
+      LLM_NARRATOR_PROVIDER:
+      LLM_NARRATOR_EXTRA_BODY:
+      LLM_NARRATOR_PRICE_INPUT_USD_PER_MTOK:
+      LLM_NARRATOR_PRICE_OUTPUT_USD_PER_MTOK:
+      WORKER_CONCURRENCY:
+    tmpfs:
+      - /tmp:size=32m
+    depends_on:
+      redis:
+        condition: service_healthy
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    cpus: 1
+    mem_limit: ${WORKER_MEM_LIMIT:-512m}
+    # SIGTERM laisse finir le monde en cours. Au-dela, le verrou Redis du
+    # travail expire et le suivant reprend apres le dernier point de reprise :
+    # un arret brutal coute un noeud, pas un monde.
+    stop_grace_period: 2m
+    restart: unless-stopped
+    logging: *logging
+    # Pas de healthcheck : il n'ecoute rien. Un plantage est rattrape par
+    # restart, et un travail en vol est repris.
+    #
+    # Reseau du proxy pour la sortie vers le fournisseur de modeles seulement,
+    # sans alias : rien ne route vers lui.
+    networks:
+      - internal
+      - proxy
+
+  web:
+    image: ${ODYSSAI_WEB_IMAGE:?ODYSSAI_WEB_IMAGE est requise (reference complete de l'image, tag et digest)}
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    environment:
+      NODE_ENV: production
+      PORT: "3000"
+      HOSTNAME: 0.0.0.0
+      NODE_OPTIONS: --max-old-space-size=${WEB_HEAP_MB:-384}
+      # Fige dans l'image pour les locales pre-rendues, relu a l'execution par
+      # les routes qui le lisent a chaque requete : les deux doivent concorder.
+      SITE_URL: ${SITE_URL:?SITE_URL est requise}
+    # Seule ecriture de Next a l'execution : le cache de /_next/image, sous
+    # .next/cache/images. Plafonne, car un tmpfs compte dans la limite memoire du
+    # conteneur ; plein, l'ecriture echoue et l'image se sert sans cache.
+    tmpfs:
+      - /tmp:size=32m
+      - /app/apps/web/.next/cache:size=64m
+    # Ordre seulement, sans barriere de sante : une API malade ne doit pas
+    # coucher le site public, c'est un echec par requete et non au demarrage.
+    depends_on:
+      - api
+    cpus: 1
+    mem_limit: ${WEB_MEM_LIMIT:-512m}
+    restart: unless-stopped
+    logging: *logging
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:3000/').then(r => process.exit(r.status < 500 ? 0 : 1)).catch(() => process.exit(1))"
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    # Le web n'appelle l'API que par NEXT_PUBLIC_API_BASE_URL (URL publique) :
+    # il n'a rien a faire sur `internal`.
+    networks:
+      proxy:
+        aliases:
+          - ${PROXY_ALIAS_PREFIX:?PROXY_ALIAS_PREFIX est requise}-web.traefik.internal
+
+volumes:
+  db-data:
+  redis-data:
+
+networks:
+  internal:
+    internal: true
+  proxy:
+    name: ${PROXY_NETWORK:?PROXY_NETWORK est requise (reseau Docker externe du reverse proxy)}
+    external: true

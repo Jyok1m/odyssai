@@ -3,7 +3,7 @@
 # Le contexte de build est la RACINE du monorepo, pas ce dossier :
 #   docker build -f apps/worker/Dockerfile -t odyssai-worker .
 
-FROM node:24-bookworm-slim AS base
+FROM node:24-bookworm-slim@sha256:b8ef318092bacd1c39b6c63bd42e4b517f26858d5103f88c9f91bd05a5c7745a AS base
 ENV PNPM_HOME="/pnpm" \
     PATH="/pnpm:$PATH" \
     COREPACK_ENABLE_DOWNLOAD_PROMPT=0
@@ -66,7 +66,7 @@ RUN rm -rf /out/node_modules/.pnpm/prisma@* \
            /out/node_modules/.pnpm/effect@* \
            /out/node_modules/.pnpm/elkjs@*
 
-FROM node:24-bookworm-slim AS runner
+FROM node:24-bookworm-slim@sha256:b8ef318092bacd1c39b6c63bd42e4b517f26858d5103f88c9f91bd05a5c7745a AS runner
 WORKDIR /app
 ENV NODE_ENV=production
 COPY --from=build --chown=node:node /out ./

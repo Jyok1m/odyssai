@@ -4,7 +4,7 @@
 #   docker build -f apps/web/Dockerfile -t odyssai-web .
 # Le lockfile et packages/schemas vivent à la racine.
 
-FROM node:24-bookworm-slim AS base
+FROM node:24-bookworm-slim@sha256:b8ef318092bacd1c39b6c63bd42e4b517f26858d5103f88c9f91bd05a5c7745a AS base
 ENV PNPM_HOME="/pnpm" \
     PATH="/pnpm:$PATH" \
     COREPACK_ENABLE_DOWNLOAD_PROMPT=0
@@ -48,7 +48,7 @@ ENV NEXT_PUBLIC_TURNSTILE_SITE_KEY=$NEXT_PUBLIC_TURNSTILE_SITE_KEY
 RUN pnpm --filter @odyssai/schemas build \
  && pnpm --filter @odyssai/web build
 
-FROM node:24-bookworm-slim AS runner
+FROM node:24-bookworm-slim@sha256:b8ef318092bacd1c39b6c63bd42e4b517f26858d5103f88c9f91bd05a5c7745a AS runner
 WORKDIR /app
 ENV NODE_ENV=production \
     PORT=3000 \

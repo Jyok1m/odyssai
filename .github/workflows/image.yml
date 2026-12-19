@@ -1,0 +1,167 @@
+name: image
+
+on:
+  pull_request:
+  push:
+    branches: [main, dev]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: image-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+# SITE_URL, NEXT_PUBLIC_API_BASE_URL et NEXT_PUBLIC_TURNSTILE_SITE_KEY sont
+# figees au build du web (cle Turnstile publique, liee au hostname) : deux
+# images par commit, tag sha-<sha> (prod) et sha-<sha>-dev (dev). Une entree de
+# matrice par tag : un Re-run d'une publication partielle ne reprend que le tag
+# manquant.
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    # Meme image que les Dockerfiles : tester sur une autre version de node que
+    # celle qui sert en production ne prouverait pas grand chose.
+    container:
+      image: node:24-bookworm-slim@sha256:b8ef318092bacd1c39b6c63bd42e4b517f26858d5103f88c9f91bd05a5c7745a
+      env:
+        CI: "true"
+        COREPACK_ENABLE_DOWNLOAD_PROMPT: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Dependances
+        run: |
+          corepack enable
+          pnpm install --frozen-lockfile
+      # Le typecheck de apps/api depend de son build, et les paquets partages
+      # doivent etre compiles avant les suites.
+      - name: Build des paquets de l'api
+        run: pnpm exec turbo run build --filter=@odyssai/api^...
+      - name: Typecheck
+        run: pnpm typecheck
+      # Deux commandes : `test` ne couvre que l'unitaire, les tests de bout en
+      # bout ont leur propre configuration. Aucun service : Redis et Prisma
+      # sont doubles dans chaque suite.
+      - name: Unitaires
+        run: pnpm --filter @odyssai/api test
+      - name: Bout en bout
+        run: pnpm --filter @odyssai/api test:e2e
+
+  build:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: api
+            file: apps/api/Dockerfile
+            suffix: ""
+          - image: worker
+            file: apps/worker/Dockerfile
+            suffix: ""
+          - image: migrate
+            file: packages/db/Dockerfile
+            suffix: ""
+          - image: web
+            file: apps/web/Dockerfile
+            suffix: ""
+            build-args: |
+              SITE_URL=https://odyssai.app
+              NEXT_PUBLIC_API_BASE_URL=https://api.odyssai.app
+              NEXT_PUBLIC_TURNSTILE_SITE_KEY=0x4AAAAAAE58ZZITd0iT8j5F
+          - image: web
+            file: apps/web/Dockerfile
+            suffix: "-dev"
+            build-args: |
+              SITE_URL=https://dev.odyssai.app
+              NEXT_PUBLIC_API_BASE_URL=https://api-dev.odyssai.app
+              NEXT_PUBLIC_TURNSTILE_SITE_KEY=0x4AAAAAAE59s7cZsoHX1-Ku
+    name: build ${{ matrix.image }}${{ matrix.suffix }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: ${{ matrix.file }}
+          platforms: linux/amd64
+          push: false
+          build-args: ${{ matrix.build-args }}
+
+  publish:
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev')
+    needs: test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: dockerhub
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: api
+            file: apps/api/Dockerfile
+            suffix: ""
+          - image: worker
+            file: apps/worker/Dockerfile
+            suffix: ""
+          - image: migrate
+            file: packages/db/Dockerfile
+            suffix: ""
+          - image: web
+            file: apps/web/Dockerfile
+            suffix: ""
+            build-args: |
+              SITE_URL=https://odyssai.app
+              NEXT_PUBLIC_API_BASE_URL=https://api.odyssai.app
+              NEXT_PUBLIC_TURNSTILE_SITE_KEY=0x4AAAAAAE58ZZITd0iT8j5F
+          - image: web
+            file: apps/web/Dockerfile
+            suffix: "-dev"
+            build-args: |
+              SITE_URL=https://dev.odyssai.app
+              NEXT_PUBLIC_API_BASE_URL=https://api-dev.odyssai.app
+              NEXT_PUBLIC_TURNSTILE_SITE_KEY=0x4AAAAAAE59s7cZsoHX1-Ku
+    name: publish ${{ matrix.image }}${{ matrix.suffix }}
+    env:
+      REF: docker.io/jyok1m/odyssai-${{ matrix.image }}:sha-${{ github.sha }}${{ matrix.suffix }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          username: jyok1m
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Verifier le tag
+        id: check
+        run: |
+          if out=$(docker buildx imagetools inspect "$REF" 2>&1); then
+            echo "Le tag $REF existe deja : push saute, un tag sha ne se reecrit pas."
+            echo "published=true" >> "$GITHUB_OUTPUT"
+          else
+            case "$out" in
+              *"not found"*) echo "published=false" >> "$GITHUB_OUTPUT" ;;
+              *) echo "$out" >&2; exit 1 ;;
+            esac
+          fi
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        if: steps.check.outputs.published != 'true'
+        with:
+          context: .
+          file: ${{ matrix.file }}
+          platforms: linux/amd64
+          push: true
+          tags: ${{ env.REF }}
+          build-args: ${{ matrix.build-args }}
+      - name: Digest
+        run: |
+          digest=$(docker buildx imagetools inspect "$REF" --format '{{.Manifest.Digest}}')
+          echo "${REF}@${digest}" >> "$GITHUB_STEP_SUMMARY"
