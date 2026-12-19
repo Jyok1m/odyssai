@@ -18,12 +18,12 @@ Obligatoires (le compose refuse de demarrer sans elles) :
 | `KEYCLOAK_ISSUER`, `KEYCLOAK_CLIENT_ID`, `KEYCLOAK_CLIENT_SECRET` | Authentification, requises par l'API tant qu'elle passe par Keycloak. |
 | `LLM_GUIDE_MODEL`, `LLM_GUIDE_PRICE_INPUT_USD_PER_MTOK`, `LLM_GUIDE_PRICE_OUTPUT_USD_PER_MTOK` | Modele du guide du site, sans valeur par defaut dans l'application. |
 | `GUIDE_IP_HASH_SECRET`, `TURNSTILE_SECRET_KEY` | Secrets du guide. Une cle Turnstile de test est refusee en production. |
+| `TRUST_PROXY` | Nombre de sauts de proxy dont l'API croit `X-Forwarded-For` : `2` derriere Cloudflare puis Traefik, `false` sans proxy. Obligatoire : un oubli ferait voir l'IP du proxy a la limitation de debit par IP. |
 
 Facultatives, avec le defaut du compose :
 
 | Variable | Defaut | Role |
 | --- | --- | --- |
-| `TRUST_PROXY` | `false` | Nombre de sauts de proxy dont l'API croit `X-Forwarded-For`. `2` derriere Cloudflare puis Traefik. A oublier, la limitation de debit par IP voit l'IP du proxy. |
 | `ODYSSAI_ENV` | `development` | `development`, `staging` ou `production` : decide du mode Stripe autorise. |
 | `POSTGRES_DB`, `POSTGRES_USER` | `odyssai` | Base et proprietaire (un seul role, application et migrations). |
 | `REDIS_MAXMEMORY` | `192mb` | A garder sous `REDIS_MEM_LIMIT`. |
@@ -35,12 +35,12 @@ Transmises a l'API ou au worker seulement si definies (sinon l'application prend
 
 ## Reseaux
 
-- `internal` (`internal: true`) : `db`, `redis`, `migrate`, `api`, `worker`, `web`. Postgres, Redis et `migrate` ne sont que sur ce reseau, sans sortie.
-- `${PROXY_NETWORK}` (externe) : `api` (alias `<prefixe>-api.traefik.internal`, port 3001), `web` (alias `<prefixe>-web.traefik.internal`, port 3000) et `worker`, sans alias. C'est la seule sortie vers l'exterieur (modeles, Stripe, Turnstile, SMTP) : le `web` y appelle aussi l'API par son URL publique.
+- `internal` (`internal: true`) : `db`, `redis`, `migrate`, `api`, `worker`. Postgres, Redis et `migrate` ne sont que sur ce reseau, sans sortie.
+- `${PROXY_NETWORK}` (externe) : `api` (alias `<prefixe>-api.traefik.internal`, port 3001), `web` (alias `<prefixe>-web.traefik.internal`, port 3000) et `worker`, sans alias. C'est la seule sortie vers l'exterieur (modeles, Stripe, Turnstile, SMTP) : `web` n'est que sur ce reseau (il appelle l'API par son URL publique, jamais par `internal`).
 
 ## Redis
 
-Le mot de passe n'est ni dans un fichier versionne, ni dans la ligne de commande du processus (visible par `ps`), ni dans `docker inspect` (qui montre `$REDIS_PASSWORD`). Le conteneur lance `redis-server -` : la configuration arrive par l'entree standard, avec un `include` de `redis.conf` (sans secret : AOF, `noeviction`, commandes dangereuses renommees), puis `requirepass` et `maxmemory` lus de l'environnement. La variable d'environnement du conteneur reste lisible par `docker inspect`, comme celles de toutes les autres piles. Le healthcheck s'authentifie par `REDISCLI_AUTH`, sans mot de passe en argv.
+Le mot de passe n'est ni dans un fichier versionne, ni dans la ligne de commande du processus (visible par `ps`), ni dans la commande de `docker inspect` (qui montre `$REDIS_PASSWORD`). Le conteneur lance `redis-server -` : la configuration arrive par l'entree standard, avec un `include` de `redis.conf` (sans secret : AOF, `noeviction`, commandes dangereuses renommees), puis `requirepass` et `maxmemory` lus de l'environnement. La variable d'environnement du conteneur reste lisible par `docker inspect`, comme celles de toutes les autres piles. Le healthcheck s'authentifie par `REDISCLI_AUTH`, sans mot de passe en argv.
 
 ## migrate et Komodo
 

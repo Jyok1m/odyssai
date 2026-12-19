@@ -36,3 +36,6 @@ coverage
 Makefile
 LICENSE
 **/*.md
+**/.env
+**/.env.*
+!**/.env.example

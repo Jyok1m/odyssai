@@ -22,7 +22,8 @@ services:
       REDISCLI_AUTH: ${REDIS_PASSWORD}
     # La configuration arrive par l'entree standard : le mot de passe n'est ni
     # dans un fichier, ni dans la ligne de commande du processus (visible par
-    # ps), ni dans `docker inspect` (qui montre `$$REDIS_PASSWORD`, pas sa valeur).
+    # ps), ni dans la commande de `docker inspect` (qui montre `$$REDIS_PASSWORD`).
+    # La variable d'environnement, elle, reste lisible par `docker inspect`.
     command:
       - sh
       - -c
@@ -147,10 +148,10 @@ services:
       LLM_GUIDE_PRICE_OUTPUT_USD_PER_MTOK: ${LLM_GUIDE_PRICE_OUTPUT_USD_PER_MTOK:?LLM_GUIDE_PRICE_OUTPUT_USD_PER_MTOK est requise}
       GUIDE_IP_HASH_SECRET: ${GUIDE_IP_HASH_SECRET:?GUIDE_IP_HASH_SECRET est requise}
       TURNSTILE_SECRET_KEY: ${TURNSTILE_SECRET_KEY:?TURNSTILE_SECRET_KEY est requise}
-      # Nombre de sauts de proxy de confiance : Cloudflare puis Traefik, soit 2
-      # derriere les deux. Faux par defaut : sans proxy declare, X-Forwarded-For
-      # n'est pas cru.
-      TRUST_PROXY: ${TRUST_PROXY:-false}
+      # Nombre de sauts de proxy de confiance : 2 derriere Cloudflare puis
+      # Traefik, `false` sans proxy. Obligatoire : un oubli donnerait la limite
+      # de debit par IP sur l'IP du proxy.
+      TRUST_PROXY: ${TRUST_PROXY:?TRUST_PROXY est requise (2 derriere Cloudflare et Traefik, false sans proxy)}
       ODYSSAI_ENV: ${ODYSSAI_ENV:-development}
       SMTP_HOST:
       SMTP_USER:
@@ -307,8 +308,9 @@ services:
       timeout: 5s
       retries: 5
       start_period: 20s
+    # Le web n'appelle l'API que par NEXT_PUBLIC_API_BASE_URL (URL publique) :
+    # il n'a rien a faire sur `internal`.
     networks:
-      internal: {}
       proxy:
         aliases:
           - ${PROXY_ALIAS_PREFIX:?PROXY_ALIAS_PREFIX est requise}-web.traefik.internal
